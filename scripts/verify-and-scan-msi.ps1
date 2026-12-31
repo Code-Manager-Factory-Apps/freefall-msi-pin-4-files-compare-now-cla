@@ -99,6 +99,8 @@ function Invoke-DefenderScan {
     Write-Host "Running Microsoft Defender scan: $mpCmdRun -Scan -ScanType 3 -File $TargetPath"
     $rawOutput = (& $mpCmdRun -Scan -ScanType 3 -File $TargetPath -DisableRemediation 2>&1 | Out-String).Trim()
     $exitCode = $LASTEXITCODE
+    Write-Host "MpCmdRun raw output (exit $exitCode):"
+    Write-Host $rawOutput
 
     if ($exitCode -eq 0) {
         return [ordered]@{
