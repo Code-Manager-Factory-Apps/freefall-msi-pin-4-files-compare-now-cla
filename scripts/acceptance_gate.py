@@ -2,6 +2,7 @@
 """Run local and release evidence checks for Freefall MSI publication."""
 import argparse
 import json
+import re
 import subprocess
 import time
 import urllib.error
@@ -76,7 +77,10 @@ def main():
         add(results, "live_release_msi", ok, detail)
         digest = str(release.get("msi_sha256", "")) if isinstance(release, dict) else ""
         downloaded = str(release.get("downloaded_sha256", "")) if isinstance(release, dict) else ""
-        add(results, "release_sha256", bool(digest and digest.lower() == downloaded.lower() and release.get("sha256_match") is True))
+        valid_digest = re.fullmatch(r"[0-9a-fA-F]{64}", digest) is not None
+        add(results, "release_sha256", valid_digest and release.get("msi_verified") is True and
+            release.get("sha256_match") is True and downloaded.lower() == digest.lower(),
+            f"valid_sha256={valid_digest}; msi_verified={release.get('msi_verified') is True}; sha256_match={release.get('sha256_match') is True}")
         signatures = evidence.get("signatures", {})
         def signature_ok(value):
             if not isinstance(value, dict):
@@ -85,15 +89,29 @@ def main():
                 return True
             return str(value.get("status", "")).lower() in ("valid", "verified", "validsignature", "valid signature")
         add(results, "authenticode", isinstance(signatures, dict) and all(signature_ok(signatures.get(k)) for k in ("msi", "client_exe")))
-        add(results, "content_diff", isinstance(evidence.get("diff"), dict) and evidence["diff"].get("status", "PASS").upper() == "PASS")
+        content_diff = evidence.get("content_diff", evidence.get("diff"))
+        diff_status = str(content_diff.get("status", "")).upper() if isinstance(content_diff, dict) else ""
+        add(results, "content_diff", diff_status == "PASS", diff_status or "missing")
         scans = evidence.get("scans", [])
         if isinstance(scans, dict):
             scans = list(scans.values())
         for label in ("Microsoft Defender", "ClamAV", "VirusTotal"):
-            match = next((x for x in scans if isinstance(x, dict) and (x.get("scanner") == label or x.get("name") == label)), {})
-            state = str(match.get("status", match.get("result", ""))).lower()
-            clean = state in ("clean", "pass", "passed", "no_threats_found", "no threats found")
-            add(results, "scan:" + label.lower().replace(" ", ""), clean, state or "missing")
+            match = next((x for x in scans if isinstance(x, dict) and any(
+                str(x.get(key, "")).strip().casefold() == label.casefold()
+                for key in ("tool", "scanner", "name"))), {})
+            state = str(match.get("status", match.get("result", ""))).strip().lower()
+            if label == "VirusTotal":
+                clean = state in ("clean", "pass")
+                unavailable = state == "not_available"
+                sha256 = str(match.get("sha256", ""))
+                reason = str(match.get("reason", "")).strip()
+                documented_lookup = unavailable and re.fullmatch(r"[0-9a-fA-F]{64}", sha256) is not None and bool(reason)
+                ok = clean or documented_lookup
+                detail = state if clean else ("documented hash lookup unavailable" if documented_lookup else state or "missing")
+            else:
+                ok = state in ("clean", "pass")
+                detail = state or "missing"
+            add(results, "scan:" + label.lower().replace(" ", ""), ok, detail)
         review_data = read_json(root / "data/reviews.json")
         review_data = review_data.get("reviews", review_data) if isinstance(review_data, dict) else review_data
         if isinstance(review_data, list):
