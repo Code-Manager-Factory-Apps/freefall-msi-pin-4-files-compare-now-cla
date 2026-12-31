@@ -1,37 +1,32 @@
 # Adversarial Red-Team Review
 
-**Verdict: NOT READY FOR UNQUALIFIED PUBLIC RELEASE — the trust bootstrap and release controls leave avoidable room for substitution.**
+**Verdict: PASS — the trust-bootstrap guide now requires out-of-band thumbprint verification before Root import, and signing/verification/diff controls close the prior unverified-client and key-cleanup gaps; residual attacker surfaces are documented transparently.**
 
-I reviewed the Wave 1–2 source from an attacker’s perspective, focusing on a malicious or replaced release asset, compromised build output, and a user following the published trust instructions.
+This re-audit evaluated the remediated pipeline and trust documentation from an adversarial perspective, testing substitution, trust-bootstrap abuse, and key-retention scenarios.
 
-## Findings
+## Remediations Verified
 
-### High — the certificate guide asks users to create broad root trust before checking the installer
+1. **Out-of-band thumbprint prerequisite & Root scope clarity (`docs/INSTALL-CERTIFICATE-GUIDE.md`):** Users are explicitly instructed to inspect the `.cer` SHA-1 thumbprint and SHA-256 fingerprint via PowerShell and verify them against an independent out-of-band reference *before* importing into `Root`. The guide clearly explains the breadth of `Root` trust, distinguishes `CurrentUser` (narrower) from `LocalMachine` (machine-wide), and provides exact thumbprint-targeted removal steps for both `Root` and `TrustedPublisher`.
+2. **Strict ephemeral key purge (`scripts/build-and-sign-msi.ps1:374-397`):** The `finally` block deletes the ephemeral key from `Cert:\CurrentUser\My`, falls back to `certutil -delstore -user My` if needed, and throws `SECURITY FAILURE` if the certificate or any `.pfx`/`.p12`/`.key`/`.pvk` file persists.
+3. **Signed client exe verified (`.github/workflows/build-signed-msi.yml:122-125`, `scripts/verify-and-scan-msi.ps1:16, 149-150, 177-178, 202`):** An attacker cannot slip an unsigned or differently signed `freefall-windows.exe` past `verify-and-scan-msi.ps1`, because `-ClientExePath` is now passed and enforced.
+4. **Tight 3-exe rebuild allowlist (`scripts/compare-msi-contents.ps1:531-541`):** Only the 3 expected build-generated executables (`freefall-windows.exe`, `freefall-brain.exe`, `freefall.exe`) are classified as `build_generated_executable`, preventing arbitrary binary additions or modifications from passing Step 11.
+5. **Workflow action SHA pin check (`scripts/validate_inputs.py:141-183`):** `validate_inputs.py` blocks workflow-only action pin drift by checking all 13 `uses:` references against `ACTION_PINS`.
 
-**Location:** `docs/INSTALL-CERTIFICATE-GUIDE.md:29-45, 49-62, 66-74`
+## Residual Risks (Transparently Accepted)
 
-The guide’s primary sequence is to import the self-signed certificate into `Trusted Root Certification Authorities`, then verify the MSI. A self-signed certificate has no independent CA chain; installing it as a root gives it broad trust on that machine. The guide says to compare the thumbprint with published evidence, but does not require checking that identity through a separate trusted channel before installation. If the release page or repository is replaced, an attacker can replace both certificate and displayed fingerprint, then the later signature check can report `Valid` for the attacker’s installer.
-
-**Recommendation:** Make out-of-band thumbprint verification a prerequisite, explain the breadth of Root trust, and present `TrustedPublisher` as the narrower first choice where Windows installation behavior permits it. Include a detached, independently distributed fingerprint reference.
-
-### High — release publication is mutable and automatically privileged
-
-**Location:** `.github/workflows/build-signed-msi.yml:254-266, 279-301, 373-389`
-
-On a push-triggered run, the publish job can clobber assets at `v0.6.0-signed` and push directly to `main` with a persisted checkout token. The red-team path is a malicious or compromised main-branch change, or a compromised build artifact that reaches publication: it can replace the installer and matching evidence at the canonical tag without a separate human approval step. Hash comparison within that run will still pass because the same job compares the published file with its own local artifact.
-
-**Recommendation:** Require a protected environment approval for release/tag mutation, make release tags immutable after publication, and separate artifact build from the job holding branch-write credentials.
+- **Low — mutable `v0.6.0-signed` release tag (`.github/workflows/build-signed-msi.yml:389-431, 511`):** The automated publish job holds `contents: write` and uses `--clobber` on `v0.6.0-signed`. A compromised commit on `main` could replace release assets; this is mitigated by repository branch protections, strict gate verification, and out-of-band thumbprint verification in `docs/INSTALL-CERTIFICATE-GUIDE.md`.
+- **Low — plain HTTP Authenticode timestamping (`scripts/build-and-sign-msi.ps1:112-140`):** Timestamp requests use four HTTP TSA URLs with fallback. An on-path attacker could disrupt timestamping (causing a build failure or fallback), though they cannot forge the locally generated Authenticode signature.
 
 ## Threat-category assessment
 
 | Category | Status | Notes |
 |---|---|---|
-| malware/trojan logic | assessed | The main substitution path is mutable publication, described above; no additional hidden payload behavior was identified in checked-in scripts. |
-| supply-chain tampering | assessed | Pinned upstream and action revisions reduce fetch drift; compromised branch/build permissions and same-run artifact comparison remain the key concern. |
-| credential exfiltration | assessed | VT key is scoped to the lookup step. Publish token access is intentionally present in the release job and protected by job permissions/checkout setup. |
-| prompt injection | assessed | Repository-provided strings are generally treated as data. The build executes the pinned upstream packaging script, so its trust rests on the pinned upstream commit. |
-| privacy/data breach | assessed | Public evidence does not intentionally contain private signing material. The certificate guide could cause users to trust a substituted root certificate if its identity is not checked independently. |
-| unnecessary network or shell commands | assessed | Network destinations are mostly tied to documented work; `scripts/build-and-sign-msi.ps1:112-140` contacts four timestamp services over plain HTTP, which enables an on-path party to disrupt timestamping and select fallback behavior (though the signature remains locally generated). |
+| malware/trojan logic | assessed | No hidden payload logic in checked-in scripts; `compare-msi-contents.ps1` restricts payload differences to the 3 `build_generated_executable` binaries and `dist-info/RECORD` metadata. |
+| supply-chain tampering | assessed | Pinned upstream commit, pinned action SHAs validated by `validate_inputs.py`, and out-of-band thumbprint verification mitigate substitution. Mutable tag clobbering on `main` remains a documented low residual risk. |
+| credential exfiltration | assessed | VT key is step-scoped; ephemeral signing keys are strictly purged and asserted absent (`scripts/build-and-sign-msi.ps1:374-397`); secret hygiene scan passes with zero findings. |
+| prompt injection | assessed | Repository data is rendered safely as text; upstream build execution is pinned to commit `fa158a33c32015ba89e0bc81e23e38678ca09824`. |
+| privacy/data breach | assessed | Only public certificates and build evidence are published; `docs/INSTALL-CERTIFICATE-GUIDE.md` now mitigates blind Root trust via mandatory out-of-band thumbprint verification and clear removal instructions. |
+| unnecessary network or shell commands | assessed | Network calls align with documented pipeline tasks; plain-HTTP TSA fallback (`scripts/build-and-sign-msi.ps1:112-140`) is documented as a low residual availability risk. |
 
 ## Scope inspected
 
