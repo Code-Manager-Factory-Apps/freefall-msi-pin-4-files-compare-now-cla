@@ -149,31 +149,18 @@ if (-not $buildMsiPath) {
 }
 
 Write-Host "Running upstream build-msi.ps1 unmodified: $buildMsiPath"
-$upstreamLogPath = Join-Path $OutDirResolved "upstream-build.log"
 Push-Location $UpstreamDirResolved
 try {
     $cmdInfo = Get-Command $buildMsiPath
     $global:LASTEXITCODE = 0
-    $buildArgs = @()
     if ($cmdInfo.Parameters.ContainsKey("Version")) {
-        $buildArgs = @("-Version", $Version)
+        & $buildMsiPath -Version $Version
+    } else {
+        & $buildMsiPath
     }
-    # Capture the upstream log; CI log tails are truncated, so on failure the
-    # last lines (the real WiX/sign error) are re-printed here.
-    & $buildMsiPath @buildArgs *>&1 | Tee-Object -FilePath $upstreamLogPath | Out-Host
     if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
         throw "Upstream build-msi.ps1 exited with code $LASTEXITCODE."
     }
-} catch {
-    Write-Host "Upstream build-msi.ps1 failed: $($_.Exception.Message)"
-    if (Test-Path -LiteralPath $upstreamLogPath) {
-        Write-Host "--- last 60 lines of upstream build log ---"
-        foreach ($line in @(Get-Content -LiteralPath $upstreamLogPath | Select-Object -Last 60)) {
-            Write-Host $line
-        }
-        Write-Host "--- end upstream build log ---"
-    }
-    throw
 } finally {
     Pop-Location
 }
