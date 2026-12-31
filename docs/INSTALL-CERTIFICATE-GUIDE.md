@@ -8,64 +8,98 @@ Because the certificate is self-signed, Windows does not trust it by default. In
 
 ---
 
+## Understanding Root Trust Scope Before Importing
+
+Adding a certificate to **Trusted Root Certification Authorities (`Root`)** grants broad trust on your Windows system:
+
+- **Why `Root` is required:** A self-signed certificate has no commercial CA parent chain. Windows Authenticode (`Get-AuthenticodeSignature` and Windows Installer `msiexec`) will only report `Status : Valid` if the certificate chains to a certificate in `Root`.
+- **What `Root` trust means:** Any artifact signed with the corresponding private key is trusted by Windows within the chosen store scope. Unlike a CA-issued code-signing leaf certificate, a root certificate is a trust anchor.
+- **Choosing `CurrentUser` vs `LocalMachine`:**
+  - **`CurrentUser`** (narrower scope, no Administrator rights required): Trusts the certificate **only for your Windows user account**. Prefer this option for single-user machines.
+  - **`LocalMachine`** (machine-wide scope, requires Administrator rights): Trusts the certificate for **all user accounts** on the computer.
+- **Role of `Trusted Publishers`:** Placing the certificate in **Trusted Publishers** (`TrustedPublisher`) in addition to `Root` identifies the signer as an explicitly trusted software publisher for MSI installation prompts. `TrustedPublisher` alone does not satisfy chain validation for a self-signed certificate without `Root`.
+
+---
+
 ## Step 1: Download the Public Certificate and MSI
 
 From the `v0.6.0-signed` GitHub Release (or the `public-cert/` directory in this repository), download:
 - `Freefall-v0.6.0-SelfSigned.cer` (public certificate)
 - `Freefall-windows-x64.msi` (signed Windows installer)
-- `SHA256SUMS.txt` (optional, to verify file hashes before installing)
-
-You can check the SHA-256 hash of any downloaded file in PowerShell:
-
-```powershell
-Get-FileHash .\Freefall-windows-x64.msi -Algorithm SHA256
-Get-FileHash .\Freefall-v0.6.0-SelfSigned.cer -Algorithm SHA256
-```
-
-Compare the output against `SHA256SUMS.txt`.
+- `SHA256SUMS.txt` and `evidence-bundle.json` (release checksums and build evidence)
 
 ---
 
-## Step 2: Install the Public Certificate
+## Step 2: Prerequisite — Out-of-Band Thumbprint & Hash Verification
+
+**Do not import `Freefall-v0.6.0-SelfSigned.cer` until you have verified its identity out of band.**
+
+If a download mirror or release page were ever compromised, an attacker could replace both the MSI and the `.cer` file together, causing Windows to report `Valid` for a substituted installer. Always confirm that the **SHA-1 thumbprint** and **SHA-256 fingerprint** of your downloaded `.cer` file match an independent reference (for example, the GitHub Actions build log, a pinned commit in the repository, or a separate trusted channel) **before** importing it into any certificate store.
+
+Run the following PowerShell commands to inspect the downloaded `.cer` file and MSI hashes before importing:
+
+```powershell
+# 1. Inspect the public certificate's Subject, SHA-1 Thumbprint, and SHA-256 Fingerprint
+$certPath = (Resolve-Path .\Freefall-v0.6.0-SelfSigned.cer).Path
+$cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 $certPath
+$sha256Fingerprint = $cert.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+
+[PSCustomObject]@{
+    Subject           = $cert.Subject
+    Thumbprint_SHA1   = $cert.Thumbprint
+    Fingerprint_SHA256 = $sha256Fingerprint
+    NotBefore         = $cert.NotBefore
+    NotAfter          = $cert.NotAfter
+} | Format-List
+
+# 2. Verify file SHA-256 hashes against SHA256SUMS.txt
+Get-FileHash .\Freefall-v0.6.0-SelfSigned.cer -Algorithm SHA256
+Get-FileHash .\Freefall-windows-x64.msi -Algorithm SHA256
+```
+
+Proceed to Step 3 **only** if `Thumbprint_SHA1` and `Fingerprint_SHA256` match your out-of-band reference and `evidence-bundle.json`.
+
+---
+
+## Step 3: Install the Public Certificate
 
 Choose **either** the Windows GUI method or the PowerShell method below.
 
 ### Option A: Windows GUI (Certificate Import Wizard)
 
 1. Double-click `Freefall-v0.6.0-SelfSigned.cer`.
-2. In the Certificate window, click **Install Certificate...**.
+2. In the Certificate window, verify the **Details → Thumbprint** matches your out-of-band check, then click **Install Certificate...**.
 3. Choose the store location:
-   - **Local Machine** (recommended if you have Administrator rights, applies to all users), or
-   - **Current User** (no Administrator rights required).
+   - **Current User** (recommended for single-user installs; narrower trust scope, no Administrator rights required), or
+   - **Local Machine** (applies to all users on the machine; requires Administrator rights).
    Click **Next**.
 4. Select **Place all certificates in the following store**, then click **Browse...**.
 5. Select **Trusted Root Certification Authorities**, click **OK**, then click **Next**.
 6. Click **Finish**.
-7. When Windows shows a security warning asking if you want to install the certificate, verify the thumbprint matches the published evidence and click **Yes**.
-8. *(Optional, recommended for MSI publisher trust)* Repeat steps 1–7 and place the certificate in **Trusted Publishers** as well.
+7. When Windows shows a security warning asking if you want to install the certificate into Root, confirm again that the displayed thumbprint matches your out-of-band SHA-1/SHA-256 verification and click **Yes**.
+8. *(Recommended for MSI publisher trust)* Repeat steps 1–6 and place the certificate in **Trusted Publishers** as well.
 
 ### Option B: PowerShell
 
-Open PowerShell **as Administrator** (for `LocalMachine`) or as a normal user (replace `LocalMachine` with `CurrentUser`):
-
-```powershell
-# Trust the self-signed certificate as a root authority and publisher
-Import-Certificate -FilePath .\Freefall-v0.6.0-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root
-Import-Certificate -FilePath .\Freefall-v0.6.0-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
-```
-
-If you do not have Administrator privileges, use `CurrentUser` instead:
+For **Current User** (narrower scope, no Administrator privileges required):
 
 ```powershell
 Import-Certificate -FilePath .\Freefall-v0.6.0-SelfSigned.cer -CertStoreLocation Cert:\CurrentUser\Root
 Import-Certificate -FilePath .\Freefall-v0.6.0-SelfSigned.cer -CertStoreLocation Cert:\CurrentUser\TrustedPublisher
 ```
 
+For **Local Machine** (all users; open PowerShell **as Administrator**):
+
+```powershell
+Import-Certificate -FilePath .\Freefall-v0.6.0-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root
+Import-Certificate -FilePath .\Freefall-v0.6.0-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
+```
+
 ---
 
-## Step 3: Verify the MSI Signature and Install
+## Step 4: Verify the MSI Signature and Install
 
-Before running the installer, confirm that Windows reports the Authenticode signature as `Valid`:
+Before running the installer, confirm that Windows reports the Authenticode signature as `Valid` and that the signer thumbprint matches the certificate you verified in Step 2:
 
 ```powershell
 Get-AuthenticodeSignature .\Freefall-windows-x64.msi | Format-List Status, StatusMessage, SignerCertificate
@@ -77,12 +111,34 @@ You should see `Status : Valid`. Once verified, double-click `Freefall-windows-x
 
 ## How to Remove the Certificate Later
 
-If you ever want to remove trust for this certificate:
+You can revoke trust for this self-signed certificate at any time (for example, immediately after installing or uninstalling Freefall). Removing it from **both** `Root` and `TrustedPublisher` ensures Windows no longer trusts the certificate.
 
-- **GUI:** Press `Win + R`, run `certlm.msc` (for Local Machine) or `certmgr.msc` (for Current User), look under **Trusted Root Certification Authorities → Certificates** and **Trusted Publishers → Certificates**, right-click the Freefall self-signed certificate, and click **Delete**.
-- **PowerShell:** Run with the matching thumbprint from `evidence-bundle.json`:
-  ```powershell
-  Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher |
-    Where-Object { $_.Subject -like "*Freefall*" } |
-    Remove-Item
-  ```
+### Option A: Windows GUI
+
+1. Press `Win + R`, then run:
+   - `certmgr.msc` (if you installed under **Current User**), or
+   - `certlm.msc` (if you installed under **Local Machine**, requires Administrator).
+2. Open **Trusted Root Certification Authorities → Certificates**, right-click the Freefall self-signed certificate, and click **Delete**.
+3. Open **Trusted Publishers → Certificates**, right-click the same certificate, and click **Delete**.
+
+### Option B: PowerShell (Remove by Verified Thumbprint)
+
+Replace `<SHA1_THUMBPRINT>` with the exact SHA-1 thumbprint from Step 2 (or `evidence-bundle.json`):
+
+```powershell
+$thumbprint = "<SHA1_THUMBPRINT>"
+
+# CurrentUser stores
+Get-ChildItem Cert:\CurrentUser\Root, Cert:\CurrentUser\TrustedPublisher |
+  Where-Object { $_.Thumbprint -eq $thumbprint } |
+  Remove-Item
+
+# LocalMachine stores (run PowerShell as Administrator if you used LocalMachine)
+Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher |
+  Where-Object { $_.Thumbprint -eq $thumbprint } |
+  Remove-Item
+
+# Confirm no matching certificate remains in either store
+Get-ChildItem Cert:\CurrentUser\Root, Cert:\CurrentUser\TrustedPublisher, Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher -ErrorAction SilentlyContinue |
+  Where-Object { $_.Thumbprint -eq $thumbprint }
+```

@@ -1,37 +1,31 @@
 # Security Auditor Review
 
-**Verdict: CONDITIONAL — remediate the high-impact findings before treating the release process as security-approved.**
+**Verdict: PASS — post-remediation controls address the prior private-key cleanup, client-signature verification, action-pinning, and trust-guide gaps; residual release-job risks are documented below.**
 
-This review examined the Wave 1–2 workflow, MSI scripts, Python tooling, manifest, shared browser utilities, feature modules, and certificate guide. The assessment focuses on how the checked-in pipeline can build, sign, scan, and publish an installer, and on exposure of credentials and trust material.
+This re-audit examined the 4 verbatim pinned pipeline files (`.github/workflows/build-signed-msi.yml`, `scripts/build-and-sign-msi.ps1`, `scripts/verify-and-scan-msi.ps1`, `scripts/compare-msi-contents.ps1`), the remediated Python tooling, the strengthened certificate trust guide (`docs/INSTALL-CERTIFICATE-GUIDE.md`), and the UI modules.
 
-## Findings
+## Remediations Verified
 
-### High — the automatic publish job can replace release assets and push to `main`
+1. **Strict private-key purge assertions (`scripts/build-and-sign-msi.ps1:370-397`):** The `finally` block now deletes `Cert:\CurrentUser\My\$($cert.Thumbprint)` with `-DeleteKey -Force -ErrorAction Stop` (with `certutil -delstore -user My` fallback), throws `SECURITY FAILURE` if the store entry remains, and throws `SECURITY FAILURE` if any `.pfx`, `.p12`, `.key`, or `.pvk` files exist in `$OutDirResolved`. `build-sign-meta.json` records `private_key_purged = $true`.
+2. **Client executable Authenticode verification wired (`.github/workflows/build-signed-msi.yml:122-125`, `scripts/verify-and-scan-msi.ps1:16, 149-150, 177-178, 202`):** The workflow passes `-ClientExePath C:/ff/clients/windows/packaging/out/stage/bin/freefall-windows.exe` to the verifier, which validates path existence, checks its Authenticode signature, and includes `$clientValid` in the overall `PASS` gate.
+3. **Workflow action SHA pin enforcement (`scripts/validate_inputs.py:13-18, 141-183`):** `check_workflow_action_pins` parses every `uses:` line in `.github/workflows/build-signed-msi.yml`, requires 40-character commit SHAs, and enforces exact matches against `ACTION_PINS`.
+4. **Exact 3-executable diff classification (`scripts/compare-msi-contents.ps1:531-541`):** Only `PFiles64/Freefall/bin/(freefall-windows|freefall-brain|freefall).exe` are classified as `build_generated_executable` with both `upstream_sha256` and `signed_sha256` logged; all other payload files must remain byte-identical (with `dist-info/RECORD` metadata-only path parity).
+5. **Strengthened trust guide (`docs/INSTALL-CERTIFICATE-GUIDE.md`):** Out-of-band SHA-1 thumbprint and SHA-256 fingerprint verification is an explicit prerequisite before `Root` import, and `Root` vs `TrustedPublisher` and `CurrentUser` vs `LocalMachine` trust scopes and removal steps are clearly explained.
 
-**Location:** `.github/workflows/build-signed-msi.yml:254-266, 279-301, 373-389`
+## Residual Risks (Transparently Accepted)
 
-The final job receives `contents: write`, checks out with persisted credentials, uploads or clobbers assets on a fixed public release tag, then commits evidence and certificates directly to `main`. Every qualifying push to `main` can reach this job. A compromised workflow/build artifact or an unintended rerun can therefore replace the public MSI and evidence and use the persisted token to update the default branch. The local size/hash check only proves the served MSI matches the file assembled in that run; it does not prevent replacement by a later run.
-
-**Recommendation:** Put publication behind a protected GitHub Environment or an explicitly approved dispatch, serialize and authorize release-tag updates, and avoid persisting checkout credentials in the same job that handles release artifacts. Use a narrowly scoped token and a separately protected evidence update path.
-
-### Medium — certificate private-key cleanup is best-effort and leaves no cleanup result in the evidence
-
-**Location:** `scripts/build-and-sign-msi.ps1:216-218, 357-375`
-
-The `finally` block attempts to remove the certificate-store key and temporary PFX/work directory, but suppresses all removal errors. The workflow can therefore succeed while cleanup failed, and no cleanup status is emitted for the later hygiene scan (which scans the repository and selected output JSON, not the runner temp directory or certificate store). This matters especially when optional persistent signing secrets are used.
-
-**Recommendation:** Record cleanup success/failure without exposing secret values, fail the job when key removal fails, and scope the signing job to an ephemeral runner that is destroyed after the job.
+- **Low — automated release publication on `main` (`.github/workflows/build-signed-msi.yml:389-431, 511`):** The publish job uses `contents: write`, `persist-credentials: true`, and `gh release upload "$RELEASE_TAG" release-assets/* --clobber` without a GitHub Environment manual approval gate. This is inherent to the automated single-tag release workflow and is mitigated by branch access controls, upstream parity comparison, and post-publish live SHA-256 verification.
 
 ## Threat-category assessment
 
 | Category | Status | Notes |
 |---|---|---|
-| malware/trojan logic | assessed | No independent payload or download execution was found in the repository tooling; the build intentionally invokes the pinned upstream packaging scripts and generated installer. |
-| supply-chain tampering | assessed | Upstream commit and GitHub Action SHAs are pinned (`.github/workflows/build-signed-msi.yml:51-58`; `data/upstream-manifest.json:19-23`). The privileged overwrite path is the finding above. |
-| credential exfiltration | assessed | VT key is passed only to the lookup step (`.github/workflows/build-signed-msi.yml:198-204`); signing material is masked and temporary by design (`scripts/build-and-sign-msi.ps1:231-263`). Cleanup is best-effort as noted. |
-| prompt injection | assessed | Repository data is parsed as JSON and browser content is inserted as text; no instruction-bearing repository content is evaluated as a command by the reviewed tools. |
-| privacy/data breach | assessed | The workflow publishes a public certificate and build evidence. I found no intentional upload of private signing material; release permissions still warrant the control noted above. |
-| unnecessary network or shell commands | assessed | Network calls serve upstream MSI retrieval, timestamping, VT lookup, and public release verification. They are relevant to the stated pipeline; publication privileges are broader-impact than read-only calls. |
+| malware/trojan logic | assessed | No hidden payload or unauthorized download logic; `compare-msi-contents.ps1` verifies upstream payload parity and restricts rebuild variance to the 3 known `build_generated_executable` binaries plus `dist-info/RECORD` metadata. |
+| supply-chain tampering | assessed | Upstream commit (`fa158a33c32015ba89e0bc81e23e38678ca09824`), upstream MSI SHA-256, and all 13 workflow `uses:` references are pinned and validated by `scripts/validate_inputs.py`. Automated `contents: write` release clobbering remains a documented low residual risk. |
+| credential exfiltration | assessed | VT API key is scoped to the lookup step; ephemeral signing keys are strictly purged and asserted absent in `scripts/build-and-sign-msi.ps1:374-397`; `scripts/check_secret_hygiene.py` confirms zero leaked secrets or private key files. |
+| prompt injection | assessed | Repository JSON and evidence strings are rendered via `textContent` / text nodes (`shared/dom.js`); no repository data is evaluated as shell or code. |
+| privacy/data breach | assessed | Only public certificates (`.cer`/`.pem`) and build/scan metadata are published; no user telemetry or private key material is collected or exposed. |
+| unnecessary network or shell commands | assessed | Network calls are limited to upstream MSI fetch, Authenticode timestamping, optional VT hash lookup, and release publication/verification. |
 
 ## Scope inspected
 

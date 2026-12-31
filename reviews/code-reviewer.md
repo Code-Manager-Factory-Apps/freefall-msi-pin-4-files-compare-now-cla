@@ -1,45 +1,31 @@
 # Code Reviewer Review
 
-**Verdict: CHANGES REQUIRED — the client signature is not verified by the workflow, and input validation does not bind workflow action references to the pinned manifest.**
+**Verdict: PASS — all previously flagged pipeline wiring, input-validation, and MSI diff-classification issues are resolved; residual provenance and release-metadata notes are documented below.**
 
-I reviewed the Wave 1–2 source and workflow for correctness and security-relevant behavior. Findings below are tied to the checked-in line numbers.
+This re-audit verified the 4 verbatim pinned files, the Python validation/evidence/gate scripts, the certificate trust guide, and the UI rendering modules.
 
-## Findings
+## Remediations Verified
 
-### Medium — input validation does not check the action pins used by the workflow
+1. **Client executable verification wired (`.github/workflows/build-signed-msi.yml:122-125`; `scripts/verify-and-scan-msi.ps1:16, 149-150, 177-178, 202`):** The workflow now passes `-ClientExePath C:/ff/clients/windows/packaging/out/stage/bin/freefall-windows.exe` to `verify-and-scan-msi.ps1`. Both `msi` and `client_exe` Authenticode signatures are recorded in `windows-verify.json` and enforced by `scripts/acceptance_gate.py`.
+2. **Workflow action pins bound to manifest (`scripts/validate_inputs.py:13-18, 141-183`):** `check_workflow_action_pins` parses every `uses:` reference in `.github/workflows/build-signed-msi.yml`, rejects unpinned or non-40-char SHAs, and verifies each action against `ACTION_PINS` (all 13 references pass).
+3. **Exact 3-exe `build_generated_executable` classification (`scripts/compare-msi-contents.ps1:531-541`):** The content-comparison script classifies only `PFiles64/Freefall/bin/(freefall-windows|freefall-brain|freefall).exe` as `build_generated_executable` and logs both `upstream_sha256` and `signed_sha256` in `allowed_diffs`, without widening the allowlist to any other binaries.
+4. **Private-key purge assertions (`scripts/build-and-sign-msi.ps1:374-397`):** The `finally` block enforces deletion of the ephemeral signing certificate/private key and fails the build if any `.pfx`, `.p12`, `.key`, or `.pvk` files remain in `$OutDirResolved`.
+5. **Trust guide prerequisite (`docs/INSTALL-CERTIFICATE-GUIDE.md`):** Out-of-band SHA-1/SHA-256 thumbprint verification is explicitly required before `Root` import, with clear `CurrentUser` vs `LocalMachine` scope guidance and thumbprint-based removal commands.
 
-**Location:** `scripts/check_secret_hygiene.py:15-20, 74-77`; examples: `scripts/vt_hash_lookup.py:32`, `scripts/build-and-sign-msi.ps1:224-225`
+## Residual Risks (Transparently Accepted)
 
-The validator compares action digests in `data/upstream-manifest.json` against constants (`scripts/validate_inputs.py:23-28, 103-112`), but it does not parse or compare the `uses:` references in `.github/workflows/build-signed-msi.yml`. The workflow currently uses the expected pins, but a workflow-only change can drift from the reviewed manifest while validation still passes.
-
-**Recommendation:** Parse workflow action references during validation and require their repository names and full commit SHAs to match the pinned manifest.
-
-### High — the workflow signs the client executable but does not verify its signature
-
-**Location:** `scripts/build-and-sign-msi.ps1:279-280`; `.github/workflows/build-signed-msi.yml:92-99`; `scripts/verify-and-scan-msi.ps1:10-22`
-
-The build script signs `freefall-windows.exe`, and the verification script exposes `-ClientExePath`, but the workflow invokes the verifier without that parameter. As a result, evidence only covers the MSI; the claimed signed client executable is never checked with either PowerShell Authenticode or signtool. This leaves an explicit signed-before-packaging artifact outside the recorded verification.
-
-**Recommendation:** Preserve or export the exact signed client executable from the Windows job, pass it to `verify-and-scan-msi.ps1`, and make missing client verification a failure when the build script signs it.
-
-### Medium — release `SHA256SUMS.txt` does not provide an independent trust anchor
-
-**Location:** `scripts/render_evidence_bundle.py:88-100`; `.github/workflows/build-signed-msi.yml:279-301, 358-370`
-
-The checksum list is generated from files written by the same run and uploaded to the same mutable GitHub release. The later downloaded MSI is compared with the just-built local MSI, which is useful for transfer integrity but does not independently establish that either one is the expected upstream payload or a reproducible build. The current checksum name can be read as stronger provenance than it provides.
-
-**Recommendation:** Include an explicit upstream payload comparison and reproducible-build/provenance result in the evidence, and describe this checksum as an integrity check for release assets rather than an independent authenticity proof.
+- **Low — same-run `SHA256SUMS.txt` scope (`scripts/render_evidence_bundle.py`, `.github/workflows/build-signed-msi.yml`):** `SHA256SUMS.txt` attests to transfer integrity of the 6 release assets produced in that CI run rather than independent third-party provenance; independent provenance rests on the pinned upstream commit (`fa158a33c32015ba89e0bc81e23e38678ca09824`), pinned upstream MSI SHA-256, and `compare-msi-contents.ps1` parity results.
 
 ## Threat-category assessment
 
 | Category | Status | Notes |
 |---|---|---|
-| malware/trojan logic | assessed | No extra payload injection was found in the reviewed scripts; MSI file parity is checked by the PowerShell comparison script. |
-| supply-chain tampering | assessed | Action SHAs and upstream commit are pinned; release artifact checks still need the independent provenance distinction above. |
-| credential exfiltration | assessed | No unexpected credential transmission was found; the pre-release hygiene check passed. |
-| prompt injection | assessed | `shared/dom.js` uses `textContent` and text nodes; the JSON-driven UI does not parse untrusted strings as HTML. |
-| privacy/data breach | assessed | Evidence includes hashes, scan metadata, and certificate identity; no user telemetry or personal data collection is present in the reviewed scope. |
-| unnecessary network or shell commands | assessed | Calls are tied to build, scan, and publish behavior. The verifier omission is a correctness gap rather than an unexplained command. |
+| malware/trojan logic | assessed | No extra payload injection in reviewed scripts; `compare-msi-contents.ps1` enforces byte-for-byte parity outside the 3 `build_generated_executable` binaries and `dist-info/RECORD` metadata. |
+| supply-chain tampering | assessed | Upstream commit, upstream MSI SHA-256, and all 13 workflow action SHAs are pinned and checked by `validate_inputs.py`. Same-run `SHA256SUMS.txt` is clearly scoped as release-transfer integrity alongside upstream parity evidence. |
+| credential exfiltration | assessed | No unexpected credential transmission; `scripts/build-and-sign-msi.ps1:374-397` asserts ephemeral key purge and `scripts/check_secret_hygiene.py` exits 0 with zero findings. |
+| prompt injection | assessed | `shared/dom.js` uses `textContent` and safe DOM construction; JSON-driven UI components do not interpret repository strings as HTML. |
+| privacy/data breach | assessed | Evidence contains build, scan, and public certificate metadata only; no user telemetry or personal data collection. |
+| unnecessary network or shell commands | assessed | All network and shell invocations map directly to build, signing, scanning, verification, and release steps; `-ClientExePath` is now properly wired. |
 
 ## Scope inspected
 
