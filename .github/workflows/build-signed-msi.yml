@@ -61,14 +61,16 @@ jobs:
           New-Item -ItemType Directory -Force -Path out | Out-Null
           python scripts/validate_inputs.py --root . --json out/input-validation.json
 
-      - name: Checkout pinned upstream Freefall v0.6.0
+      - name: Clone pinned upstream Freefall v0.6.0 at short path C:\ff
         if: steps.precheck.outputs.should_run == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: walidboulanouar/freefall
-          ref: fa158a33c32015ba89e0bc81e23e38678ca09824
-          path: upstream-freefall
-          persist-credentials: false
+        shell: pwsh
+        run: |
+          if (Test-Path C:\ff) { Remove-Item -Recurse -Force C:\ff }
+          git init --quiet C:\ff
+          git -C C:\ff remote add origin https://github.com/walidboulanouar/freefall.git
+          git -C C:\ff fetch --quiet --depth 1 origin fa158a33c32015ba89e0bc81e23e38678ca09824
+          git -C C:\ff checkout --quiet FETCH_HEAD
+          if (-not (Test-Path C:\ff\clients\windows\packaging\build-msi.ps1)) { throw 'upstream clone missing build-msi.ps1' }
 
       - name: Assert upstream HEAD matches pinned commit
         if: steps.precheck.outputs.should_run == 'true'
@@ -76,25 +78,11 @@ jobs:
         env:
           EXPECTED_COMMIT: fa158a33c32015ba89e0bc81e23e38678ca09824
         run: |
-          $actual = (git -C upstream-freefall rev-parse HEAD).Trim()
+          $actual = (git -C C:\ff rev-parse HEAD).Trim()
           Write-Host "Upstream HEAD: $actual"
           if ($actual -ne $env:EXPECTED_COMMIT) {
             Write-Error "Upstream HEAD mismatch! Expected $env:EXPECTED_COMMIT, got $actual"
             exit 1
-          }
-
-      - name: Stage upstream at a short path for WiX harvesting
-        if: steps.precheck.outputs.should_run == 'true'
-        shell: pwsh
-        run: |
-          # The workspace path repeats the long repo name twice; WiX 5's
-          # $(var.StageDir)\** file harvesting fails on paths past MAX_PATH
-          # once the staged brain (site-packages) is under it. Build from C:\u.
-          $short = "C:\u"
-          if (Test-Path -LiteralPath $short) { Remove-Item -LiteralPath $short -Recurse -Force }
-          Copy-Item -LiteralPath "upstream-freefall" -Destination $short -Recurse -Force
-          if (-not (Test-Path -LiteralPath (Join-Path $short "clients\windows\packaging\build-msi.ps1"))) {
-            throw "Short upstream copy at $short is missing clients\windows\packaging\build-msi.ps1"
           }
 
       - name: Pin Rust toolchain 1.98.1
@@ -109,17 +97,41 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          & ./scripts/build-and-sign-msi.ps1 -UpstreamDir C:\u -OutDir out -Version 0.6.0
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          try {
+            & ./scripts/build-and-sign-msi.ps1 -UpstreamDir C:\ff -OutDir out -Version 0.6.0 *>&1 | Tee-Object -FilePath out/build.log
+            $buildExitCode = $LASTEXITCODE
+            if ($buildExitCode -and $buildExitCode -ne 0) {
+              throw "Build script exited with code $buildExitCode"
+            }
+          } catch {
+            ($_ | Format-List * -Force | Out-String) | Add-Content -Path out/build.log
+            throw
+          }
 
       - name: Verify Authenticode signature and run Defender scan
         if: steps.precheck.outputs.should_run == 'true'
         shell: pwsh
         run: |
-          & ./scripts/verify-and-scan-msi.ps1 `
-            -MsiPath out/Freefall-windows-x64.msi `
-            -CertPath out/Freefall-v0.6.0-SelfSigned.cer `
-            -ClientExePath C:/u/clients/windows/packaging/out/stage/bin/freefall-windows.exe `
-            -OutJson out/windows-verify.json
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          "=== Step 10: Verify Authenticode signature and run Defender scan ===" | Add-Content -Path out/build.log
+          try {
+            & ./scripts/verify-and-scan-msi.ps1 `
+              -MsiPath out/Freefall-windows-x64.msi `
+              -CertPath out/Freefall-v0.6.0-SelfSigned.cer `
+              -ClientExePath C:/ff/clients/windows/packaging/out/stage/bin/freefall-windows.exe `
+              -OutJson out/windows-verify.json *>&1 | Tee-Object -FilePath out/build.log -Append
+            $verifyExitCode = $LASTEXITCODE
+            if ($verifyExitCode -and $verifyExitCode -ne 0) {
+              throw "Verify/scan script exited with code $verifyExitCode"
+            }
+          } catch {
+            ($_ | Format-List * -Force | Out-String) | Add-Content -Path out/build.log
+            throw
+          }
 
       - name: Compare signed MSI contents against upstream v0.6.0
         if: steps.precheck.outputs.should_run == 'true'
@@ -128,11 +140,24 @@ jobs:
           UPSTREAM_MSI_URL: https://github.com/walidboulanouar/freefall/releases/download/v0.6.0/Freefall-windows-x64.msi
           UPSTREAM_SHA256: 6795e48baee6554bd25886a5c4e91b0bb867da5b51d295b5095bde0b54660b4a
         run: |
-          & ./scripts/compare-msi-contents.ps1 `
-            -SignedMsi out/Freefall-windows-x64.msi `
-            -UpstreamMsiUrl $env:UPSTREAM_MSI_URL `
-            -UpstreamSha256 $env:UPSTREAM_SHA256 `
-            -OutJson out/content-diff.json
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          "=== Step 11: Compare signed MSI contents against upstream v0.6.0 ===" | Add-Content -Path out/build.log
+          try {
+            & ./scripts/compare-msi-contents.ps1 `
+              -SignedMsi out/Freefall-windows-x64.msi `
+              -UpstreamMsiUrl $env:UPSTREAM_MSI_URL `
+              -UpstreamSha256 $env:UPSTREAM_SHA256 `
+              -OutJson out/content-diff.json *>&1 | Tee-Object -FilePath out/build.log -Append
+            $diffExitCode = $LASTEXITCODE
+            if ($diffExitCode -and $diffExitCode -ne 0) {
+              throw "Compare MSI contents script exited with code $diffExitCode"
+            }
+          } catch {
+            ($_ | Format-List * -Force | Out-String) | Add-Content -Path out/build.log
+            throw
+          }
 
       - name: Upload signed MSI and Windows verification artifacts
         if: steps.precheck.outputs.should_run == 'true'
@@ -150,6 +175,68 @@ jobs:
             out/input-validation.json
           if-no-files-found: error
           retention-days: 5
+
+      - name: Upload build failure log
+        if: always() && steps.precheck.outputs.should_run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: build-failure-log
+          path: out/build.log
+          if-no-files-found: warn
+          retention-days: 5
+
+  publish-build-failure-log:
+    name: Publish redacted build failure log to diag
+    runs-on: ubuntu-latest
+    needs: build-and-sign-windows
+    if: always() && needs.build-and-sign-windows.result == 'failure' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout trusted main run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: true
+
+      - name: Download build failure log
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        continue-on-error: true
+        with:
+          name: build-failure-log
+          path: out
+
+      - name: Redact secrets and require a log
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s out/build.log
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("out/build.log")
+          text = path.read_text(encoding="utf-8", errors="replace")
+          text = re.sub(
+              r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+              "[REDACTED PRIVATE KEY]", text, flags=re.DOTALL)
+          text = re.sub(r"(?i)\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b", "[REDACTED TOKEN]", text)
+          text = re.sub(r"(?i)(\b(?:password|passwd|token|secret|api[_-]?key)\b\s*[:=]\s*)[^\s,;]+", r"\1[REDACTED]", text)
+          text = re.sub(r"(?i)(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[REDACTED]@", text)
+          path.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Commit only the redacted log to diag
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout -B diag
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f out/build.log
+          git commit -m "ci: publish redacted build failure log"
+          git push -f origin diag
 
   scan-and-verify-linux:
     name: Linux ClamAV, VirusTotal, Hygiene, and Evidence Bundle
