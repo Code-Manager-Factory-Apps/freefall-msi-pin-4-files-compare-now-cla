@@ -1,15 +1,11 @@
 import { badge, clear, copyButton, el } from '../../shared/dom.js';
 import { formatBytes, shortHash, statusClass } from '../../shared/format.js';
 
-function safeUrl(value) {
+function safeHttpsUrl(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
-  const trimmed = value.trim();
-  if (trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) {
-    return trimmed;
-  }
   try {
-    const parsed = new URL(trimmed, 'https://example.invalid');
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+    const parsed = new URL(value.trim());
+    if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) return parsed.href;
   } catch {
     return null;
   }
@@ -154,25 +150,36 @@ function renderShaTable(evidence) {
 function renderDiffSection(contentDiff) {
   const diff = contentDiff ?? {};
   const diffStatus = diff.status || 'not_available';
-  const items = normalizeDiffItems(diff);
+  const normalizedStatus = String(diffStatus).trim().toLowerCase();
+  const comparisonCompleted = ['pass', 'passed', 'fail', 'failed'].includes(normalizedStatus);
+  const items = comparisonCompleted ? normalizeDiffItems(diff) : [];
+
+  const totalCount = comparisonCompleted
+    ? (typeof diff.total_files === 'number' && Number.isFinite(diff.total_files) ? diff.total_files : items.length)
+    : null;
+  const addedCount = comparisonCompleted && Array.isArray(diff.added_files) ? diff.added_files.length : null;
+  const removedCount = comparisonCompleted && Array.isArray(diff.removed_files) ? diff.removed_files.length : null;
+  const modifiedCount = comparisonCompleted && Array.isArray(diff.modified_files) ? diff.modified_files.length : null;
 
   const summaryBar = el('div', { className: 'filter-bar' }, [
     badge(`Diff: ${diffStatus}`, statusClass(diffStatus).replace('status-', '')),
-    badge(`Total: ${diff.total_files ?? items.length}`, 'neutral'),
-    badge(`Added: ${Array.isArray(diff.added_files) ? diff.added_files.length : 0}`, Array.isArray(diff.added_files) && diff.added_files.length > 0 ? 'fail' : 'pass'),
-    badge(`Removed: ${Array.isArray(diff.removed_files) ? diff.removed_files.length : 0}`, Array.isArray(diff.removed_files) && diff.removed_files.length > 0 ? 'na' : 'pass'),
-    badge(`Modified: ${Array.isArray(diff.modified_files) ? diff.modified_files.length : 0}`, Array.isArray(diff.modified_files) && diff.modified_files.length > 0 ? 'na' : 'pass'),
+    badge(`Total: ${totalCount !== null ? totalCount : 'Unknown'}`, totalCount !== null ? 'neutral' : 'na'),
+    badge(`Added: ${addedCount !== null ? addedCount : 'Unknown'}`, addedCount === null ? 'na' : (addedCount > 0 ? 'fail' : 'pass')),
+    badge(`Removed: ${removedCount !== null ? removedCount : 'Unknown'}`, removedCount === null ? 'na' : (removedCount > 0 ? 'na' : 'pass')),
+    badge(`Modified: ${modifiedCount !== null ? modifiedCount : 'Unknown'}`, modifiedCount === null ? 'na' : (modifiedCount > 0 ? 'na' : 'pass')),
   ]);
 
   const searchInput = el('input', {
     type: 'search',
     id: 'diff-search-input',
-    placeholder: 'Filter extracted MSI files...',
+    placeholder: comparisonCompleted ? 'Filter extracted MSI files...' : 'Comparison not yet completed',
     'aria-label': 'Filter extracted MSI files',
+    disabled: !comparisonCompleted,
   });
   const categorySelect = el('select', {
     id: 'diff-category-select',
     'aria-label': 'Filter by diff category',
+    disabled: !comparisonCompleted,
   }, [
     el('option', { value: 'all', text: 'All categories' }),
     el('option', { value: 'added', text: 'Added only' }),
@@ -180,12 +187,28 @@ function renderDiffSection(contentDiff) {
     el('option', { value: 'modified', text: 'Modified only' }),
     el('option', { value: 'extracted', text: 'Extracted files' }),
   ]);
-  const countLabel = el('span', { className: 'table-count', text: `Showing ${items.length} of ${items.length} entries` });
+  const countLabel = el('span', {
+    className: 'table-count',
+    text: comparisonCompleted
+      ? `Showing ${items.length} of ${items.length} entries`
+      : 'Comparison pending — counts unknown',
+  });
 
   const tbody = el('tbody');
 
   function updateRows() {
     clear(tbody);
+    if (!comparisonCompleted) {
+      countLabel.textContent = 'Comparison pending — counts unknown';
+      tbody.append(el('tr', {}, [
+        el('td', {
+          colSpan: 3,
+          text: 'MSI content comparison has not completed yet. File totals and diff counts remain unknown until the comparison finishes.',
+        }),
+      ]));
+      return;
+    }
+
     const query = (searchInput.value || '').trim().toLowerCase();
     const category = categorySelect.value || 'all';
     const filtered = items.filter((item) => {
@@ -200,7 +223,7 @@ function renderDiffSection(contentDiff) {
         el('td', {
           colSpan: 3,
           text: items.length === 0
-            ? 'MSI content diff has not been recorded yet.'
+            ? 'MSI content comparison completed with no diff entries recorded.'
             : 'No extracted MSI entries match the current filter.',
         }),
       ]));
@@ -256,7 +279,7 @@ function renderScanTable(scans) {
 
   const tbody = el('tbody', {}, list.map((scan) => {
     const status = scan?.status || 'not_available';
-    const lookupHref = safeUrl(scan?.lookup_url);
+    const lookupHref = safeHttpsUrl(scan?.lookup_url);
     const rawText = scan?.raw_output ? String(scan.raw_output).trim() : '';
 
     const detailNodes = [];
@@ -340,6 +363,23 @@ function renderHygieneCard(hygiene) {
 export function renderEvidence(container, data) {
   if (!container) return;
   clear(container);
+
+  const loadError = data?.errors?.evidence && !data?.evidence ? String(data.errors.evidence) : null;
+  if (loadError) {
+    container.append(
+      el('p', { className: 'section-kicker', text: 'Security Evidence' }),
+      el('h2', { text: 'Signatures, Integrity, Diff & Malware Scans' }),
+      el('div', { className: 'error-state' }, [
+        el('p', {}, [
+          badge('LOAD ERROR', 'fail'),
+          ' ',
+          el('strong', { text: 'Security evidence could not be loaded.' }),
+        ]),
+        el('p', { text: `Unable to load data/evidence.json: ${loadError}` }),
+      ]),
+    );
+    return;
+  }
 
   const evidence = data?.evidence ?? data ?? {};
   const signatures = evidence?.signatures ?? {};

@@ -6,14 +6,31 @@ import { renderTrustGuide } from './features/trust-guide/trust-guide.js';
 import { renderEvidence } from './features/evidence/evidence.js';
 import { renderReviews } from './features/reviews/reviews.js';
 
-function renderFatalError(bannerEl, message) {
+function renderFatalError(bannerEl, message, onRetry) {
   if (!bannerEl) return;
   clear(bannerEl);
   bannerEl.className = 'status-fail';
   bannerEl.dataset.status = 'fail';
+  const retryButton = typeof onRetry === 'function'
+    ? el('button', {
+      type: 'button',
+      className: 'button',
+      text: 'Retry loading evidence',
+      onClick: (event) => {
+        event.currentTarget.disabled = true;
+        event.currentTarget.textContent = 'Retrying…';
+        onRetry();
+      },
+    })
+    : null;
   bannerEl.append(
-    el('strong', { text: 'PORTAL DATA ERROR' }),
-    el('p', { text: message }),
+    el('div', { className: 'section-heading' }, [
+      el('div', {}, [
+        el('strong', { text: 'PORTAL DATA ERROR' }),
+        el('p', { text: message }),
+      ]),
+      retryButton,
+    ]),
   );
 }
 
@@ -25,19 +42,31 @@ async function initPortal() {
   const reviewsEl = document.getElementById('section-reviews');
   const footerStatusEl = document.getElementById('footer-status');
 
-  const data = await loadPortalData();
+  const retry = () => {
+    void initPortal();
+  };
 
-  if (data.errors?.evidence && !data.evidence) {
-    renderFatalError(bannerEl, `Unable to load data/evidence.json: ${data.errors.evidence}`);
+  const data = await loadPortalData();
+  const hasEvidenceError = Boolean(data.errors?.evidence && !data.evidence);
+
+  if (hasEvidenceError) {
+    renderFatalError(bannerEl, `Unable to load data/evidence.json: ${data.errors.evidence}`, retry);
   }
 
-  renderDownloads(downloadsEl, data, { banner: bannerEl });
+  renderDownloads(downloadsEl, data, {
+    banner: hasEvidenceError ? null : bannerEl,
+    onRetry: retry,
+  });
   renderTrustGuide(trustGuideEl, data);
   renderEvidence(evidenceEl, data);
   renderReviews(reviewsEl, data.reviews);
 
-  if (footerStatusEl && data.evidence?.generated_at) {
-    footerStatusEl.textContent = `Evidence generated ${formatTimestamp(data.evidence.generated_at)} · Public certificates only — private keys are never published.`;
+  if (footerStatusEl) {
+    if (hasEvidenceError) {
+      footerStatusEl.textContent = 'Evidence bundle failed to load — release verification status cannot be confirmed.';
+    } else if (data.evidence?.generated_at) {
+      footerStatusEl.textContent = `Evidence generated ${formatTimestamp(data.evidence.generated_at)} · Public certificates only — private keys are never published.`;
+    }
   }
 }
 

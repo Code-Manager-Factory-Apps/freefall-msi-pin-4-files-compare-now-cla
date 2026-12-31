@@ -179,8 +179,9 @@ def main():
             cert["thumbprint_sha1"] = evidence["cert_thumbprint"]
         if "subject" not in cert and evidence.get("cert_subject"):
             cert["subject"] = evidence["cert_subject"]
-        cert["public_cer_path"] = "public-cert/Freefall-v0.6.0-SelfSigned.cer"
-        cert["public_pem_path"] = "public-cert/Freefall-v0.6.0-SelfSigned.pem"
+        has_cert_identity = bool(cert.get("thumbprint_sha1") or cert.get("sha256_fingerprint"))
+        cert["public_cer_path"] = "public-cert/Freefall-v0.6.0-SelfSigned.cer" if has_cert_identity else None
+        cert["public_pem_path"] = "public-cert/Freefall-v0.6.0-SelfSigned.pem" if has_cert_identity else None
 
     release = load(args.release_check, {})
     if isinstance(release, dict) and release.get("msi_verified") is True and release.get("sha256_match") is True:

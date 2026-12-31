@@ -2,34 +2,39 @@
   "status": "blocked",
   "repository": "Code-Manager-Factory-Apps/freefall-msi-pin-4-files-verbatim-workfl",
   "branch": "main",
-  "local_lane_branch": "slice/08-verify-hashes-push-watch-ci-",
-  "local_head_sha": "db4a6af21bf4b84c8bf21c5067172a0f9f2a02e2",
+  "git_metadata_present": false,
+  "local_head_sha": null,
   "remote_main_verified": false,
-  "blocker": "This isolated lane has no configured Git remote, gh auth status reports no logged-in GitHub host, and lane instructions prohibit git push. No GitHub workflow or release query could be authenticated; publication was not attempted.",
+  "blocker": "This standalone directory has no .git metadata or configured Git remote, and gh auth status reports no logged-in GitHub host. No git push, GitHub Actions workflow dispatch, or authenticated release verification could be executed.",
   "pinned_files": {
     ".github/workflows/build-signed-msi.yml": {
       "sha256": "2e5d2ccf13fd734d16912a0c0e59185a3d9d2b6bcc8d8b0c119ee485fda3918a",
-      "verified": true
+      "present_on_disk": true,
+      "verified": true,
+      "contains_short_clone_path_c_ff": true,
+      "contains_diag_job": true
     },
     "scripts/build-and-sign-msi.ps1": {
       "sha256": "13d5f1307f83ca746058fa4dc2e15e4d13dbaabaa178d4f46c5bfd1d7b7dba95",
+      "present_on_disk": true,
       "verified": true
     },
     "scripts/verify-and-scan-msi.ps1": {
       "sha256": "a6407348f1b63ee113a2f9fe8727c88fd961c289206d4227cdc4dc3264e26396",
+      "present_on_disk": true,
       "verified": true
     },
     "scripts/compare-msi-contents.ps1": {
       "sha256": "fce3eede8800ea104d30f8fb0ae91ebcb8de2ba0bca9bcdb8a7ed05e34a66cd0",
+      "present_on_disk": true,
       "verified": true
     }
   },
   "local_checks": {
-    "validate_inputs": {"status": "PASS", "exit_code": 0},
-    "check_secret_hygiene": {"status": "PASS", "exit_code": 0, "scanned_files": 33, "findings": 0},
-    "acceptance_gate_pre_release": {"status": "PASS", "exit_code": 0},
-    "render_evidence_bundle_temp_dry_run": {"status": "PASS", "exit_code": 0},
-    "acceptance_gate_temp_pre_release": {"status": "PASS", "exit_code": 0},
+    "validate_inputs": {"status": "PASS", "exit_code": 0, "workflow_action_pins_verified": 13, "pinned_files_verified": 4},
+    "check_secret_hygiene": {"status": "PASS", "exit_code": 0, "scanned_files": 31, "findings": 0},
+    "acceptance_gate_pre_release": {"status": "PASS", "exit_code": 0, "workflow_present": true, "pinned_files_verified": 4},
+    "acceptance_gate_strict": {"status": "BLOCKED", "verified": false, "reason": "Requires live published GitHub Release v0.6.0-signed and CI scan/signature/diff artifacts"},
     "repository_symlinks": 0
   },
   "workflow": {

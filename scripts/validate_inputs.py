@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -18,7 +19,15 @@ ACTION_PINS: dict[str, str] = {
     "actions/download-artifact": "9000827ccba6bdab643e8b6fd33ac0654aef8333",
 }
 
+PINNED_FILE_SHA256: dict[str, str] = {
+    ".github/workflows/build-signed-msi.yml": "2e5d2ccf13fd734d16912a0c0e59185a3d9d2b6bcc8d8b0c119ee485fda3918a",
+    "scripts/build-and-sign-msi.ps1": "13d5f1307f83ca746058fa4dc2e15e4d13dbaabaa178d4f46c5bfd1d7b7dba95",
+    "scripts/verify-and-scan-msi.ps1": "a6407348f1b63ee113a2f9fe8727c88fd961c289206d4227cdc4dc3264e26396",
+    "scripts/compare-msi-contents.ps1": "fce3eede8800ea104d30f8fb0ae91ebcb8de2ba0bca9bcdb8a7ed05e34a66cd0",
+}
+
 REQUIRED_FILES: tuple[str, ...] = (
+    ".github/workflows/build-signed-msi.yml",
     "data/upstream-manifest.json",
     "data/evidence.json",
     "data/reviews.json",
@@ -141,10 +150,33 @@ def check_manifest_digest_shape(root: Path) -> dict[str, Any]:
     return _make_check(True, f"Validated {len(digests)} sha256 digest(s) in upstream-manifest.json")
 
 
+def check_pinned_file_hashes(root: Path) -> dict[str, Any]:
+    missing: list[str] = []
+    mismatches: list[str] = []
+    actual: dict[str, str] = {}
+    for rel, expected in PINNED_FILE_SHA256.items():
+        path = root / rel
+        if not path.is_file():
+            missing.append(rel)
+            continue
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        actual[rel] = digest
+        if digest != expected:
+            mismatches.append(f"{rel}: expected {expected}, got {digest}")
+    if missing or mismatches:
+        parts: list[str] = []
+        if missing:
+            parts.append(f"missing pinned files: {', '.join(missing)}")
+        if mismatches:
+            parts.append(f"hash mismatches: {'; '.join(mismatches)}")
+        return _make_check(False, "; ".join(parts), missing=missing, mismatches=mismatches, hashes=actual)
+    return _make_check(True, f"All {len(PINNED_FILE_SHA256)} pinned files match required SHA-256 digests", hashes=actual)
+
+
 def check_workflow_action_pins(root: Path) -> dict[str, Any]:
     workflow_path = root / ".github/workflows/build-signed-msi.yml"
     if not workflow_path.is_file():
-        return _make_check(True, "Workflow file not present; pin check skipped", skipped=True)
+        return _make_check(False, "Missing required workflow file: .github/workflows/build-signed-msi.yml")
 
     try:
         lines = workflow_path.read_text(encoding="utf-8").splitlines()
@@ -206,6 +238,7 @@ def check_symlinks(root: Path) -> dict[str, Any]:
 def validate_inputs(root: Path) -> dict[str, Any]:
     checks: dict[str, dict[str, Any]] = {
         "required_files": check_required_files(root),
+        "pinned_file_hashes": check_pinned_file_hashes(root),
         "upstream_pins": check_upstream_pins(root),
         "manifest_digest_shape": check_manifest_digest_shape(root),
         "workflow_action_pins": check_workflow_action_pins(root),
