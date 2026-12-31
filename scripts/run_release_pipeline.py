@@ -10,6 +10,13 @@ import tempfile
 import time
 from pathlib import Path
 
+PINNED_FILES = (
+    ".github/workflows/build-signed-msi.yml",
+    "scripts/build-and-sign-msi.ps1",
+    "scripts/verify-and-scan-msi.ps1",
+    "scripts/compare-msi-contents.ps1",
+)
+
 
 def gh(repo, *args, check=True):
     cmd = ["gh", *args]
@@ -23,7 +30,7 @@ def gh(repo, *args, check=True):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--repo", default="Code-Manager-Factory-Apps/freefall-v0-6-0-windows-msi-signed-rebui")
+    p.add_argument("--repo", default="Code-Manager-Factory-Apps/freefall-msi-pin-4-files-verbatim-workfl")
     p.add_argument("--workflow", default="build-signed-msi.yml")
     p.add_argument("--ref", default="main")
     p.add_argument("--tag", default="v0.6.0-signed")
@@ -41,7 +48,7 @@ def main():
         deadline = time.monotonic() + args.timeout
         run = None
         while time.monotonic() < deadline:
-            listed = json.loads(gh(args.repo, "run", "list", "--workflow", args.workflow, "--branch", args.ref, "--limit", "5", "--json", "databaseId,status,conclusion,headBranch,createdAt,url,event").stdout)
+            listed = json.loads(gh(args.repo, "run", "list", "--workflow", args.workflow, "--branch", args.ref, "--limit", "5", "--json", "databaseId,status,conclusion,headBranch,headSha,createdAt,url,event").stdout)
             candidates = [item for item in listed if item.get("headBranch") == args.ref and item.get("databaseId") != previous_id]
             if args.no_dispatch:
                 candidates = [item for item in listed if item.get("headBranch") == args.ref]
@@ -54,7 +61,7 @@ def main():
             raise RuntimeError("timed out waiting for a workflow run")
         if run.get("status") != "completed":
             gh(args.repo, "run", "watch", str(run["databaseId"]), "--exit-status")
-            refreshed = json.loads(gh(args.repo, "run", "view", str(run["databaseId"]), "--json", "databaseId,status,conclusion,url").stdout)
+            refreshed = json.loads(gh(args.repo, "run", "view", str(run["databaseId"]), "--json", "databaseId,status,conclusion,url,headSha").stdout)
             run.update(refreshed)
 
         release_text = gh(args.repo, "release", "view", args.tag, "--json", "tagName,url,assets").stdout
@@ -77,7 +84,17 @@ def main():
                         line = next((line for line in (Path(temp_dir) / sums["name"]).read_text(encoding="utf-8").splitlines() if line.endswith("  " + asset["name"])), "")
                         advertised = line.split()[0] if line else ""
                         msi_verified = bool(advertised) and advertised.lower() == downloaded_sha
-        report = {"workflow_run_id": run.get("databaseId"), "workflow_run_url": run.get("url"), "workflow_conclusion": run.get("conclusion"), "release_tag": release.get("tagName"), "msi_asset_present": bool(asset), "msi_filename": asset.get("name") if asset else None, "msi_size_bytes": asset.get("size") if asset else None, "downloaded_sha256": downloaded_sha, "msi_verified": msi_verified, "sha256_match": msi_verified}
+        pinned_hashes = {}
+        for relative in PINNED_FILES:
+            path = Path(relative)
+            if not path.is_file():
+                raise RuntimeError(f"pinned file is missing: {relative}")
+            pinned_hashes[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        assets = sorted(
+            ({"name": item.get("name"), "size_bytes": item.get("size")} for item in release.get("assets", [])),
+            key=lambda item: str(item["name"] or "").casefold(),
+        )
+        report = {"repo": args.repo, "commit_sha": run.get("headSha"), "workflow_run_id": run.get("databaseId"), "workflow_run_url": run.get("url"), "workflow_conclusion": run.get("conclusion"), "release_tag": release.get("tagName"), "release_assets": assets, "pinned_file_sha256": pinned_hashes, "msi_asset_present": bool(asset), "msi_filename": asset.get("name") if asset else None, "msi_size_bytes": asset.get("size") if asset else None, "downloaded_sha256": downloaded_sha, "msi_verified": msi_verified, "sha256_match": msi_verified}
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
